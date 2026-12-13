@@ -109,10 +109,13 @@ function BalanceDetails({ data }: { data?: ProtocolOverviewSnapshot }) {
 
 function MarketChart({ data }: { data?: ProtocolOverviewSnapshot }) {
   const pair = data?.pair;
-  const url = pair ? `https://dexscreener.com/pulsechain/${pair.address}` : null;
+  const source = pair?.source ?? "Dexscreener";
+  const url = pair?.source === "GeckoTerminal"
+    ? `https://www.geckoterminal.com/pulsechain/pools/${pair.address.toLowerCase()}`
+    : pair ? `https://dexscreener.com/pulsechain/${pair.address}` : null;
   return <section className="dash-card dash-market-card" aria-labelledby="degen-market-heading">
-    <header className="dash-section-heading"><h2 id="degen-market-heading">DEGEN / PLS</h2>{url && <a href={url} target="_blank" rel="noreferrer">Open on Dexscreener ↗</a>}</header>
-    {url ? <iframe src={`${url}?embed=1&theme=dark&trades=0&info=0`} title="DEGEN / PLS market chart on Dexscreener" loading="lazy" allowFullScreen />
+    <header className="dash-section-heading"><h2 id="degen-market-heading">DEGEN / PLS</h2>{url && <a href={url} target="_blank" rel="noreferrer">Open on {source} ↗</a>}</header>
+    {url ? <iframe src={`${url}?embed=1&theme=dark&trades=0&info=0`} title={`DEGEN / PLS market chart on ${source}`} loading="lazy" allowFullScreen />
       : <div className="dash-market-placeholder">{data ? "Trading pair unavailable." : "—"}</div>}
   </section>;
 }

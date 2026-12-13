@@ -1,3 +1,4 @@
+import { fetchQuotes } from "./marketData";
 import { Contract, getAddress, isAddress } from "ethers";
 import { CONTRACTS } from "../../config/contracts";
 import { getPublicProvider } from "../../lib/chain";
@@ -10,7 +11,7 @@ export type ProtocolMiner = {
   address: string; label: string; duration: number; accountingRaw: bigint | null; sharesRaw: bigint | null;
   issuedRaw: bigint | null; dailyRewardsRaw: bigint | null; apr: number | null; weightPercent: number | null;
 };
-export type ProtocolPair = { address: string; baseSymbol: string; quoteSymbol: string };
+export type ProtocolPair = { address: string; baseSymbol: string; quoteSymbol: string; source?: "GeckoTerminal" };
 export type ProtocolOverviewSnapshot = {
   block: number; timestamp: number; hash: string; pools: ProtocolPool[] | null;
   totalAllocRaw: bigint | null; rewardPerBlockRaw: bigint | null; miners: ProtocolMiner[];
@@ -147,7 +148,7 @@ export async function readProtocolOverview(reader: ProtocolReader): Promise<Prot
         call(pairAddress, PROTOCOL_READS.token0).then(address), call(pairAddress, PROTOCOL_READS.token1).then(address),
       ]);
       if (!([token0, token1].some(token => equal(token, CONTRACTS.degen)) && [token0, token1].some(token => equal(token, WPLS)))) throw new Error("Unmatched chart pair");
-      pair = { address: pairAddress, baseSymbol: "DEGEN", quoteSymbol: "PLS" };
+      pair = { address: pairAddress, baseSymbol: "DEGEN", quoteSymbol: "PLS", source: candidate.source };
       pairTokensRaw = await amount(CONTRACTS.degen, PROTOCOL_READS.balance, [pairAddress]);
     } catch { /* An unverified trading pair does not contribute a supply segment. */ }
   }
@@ -192,6 +193,19 @@ export function protocolPairFromMarkets(value: unknown): ProtocolPair | null {
   }).sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0));
   return candidates[0] ? { address: candidates[0].pairAddress, baseSymbol: "DEGEN", quoteSymbol: "PLS" } : null;
 }
+export function protocolPairFromPools(value: unknown): ProtocolPair | null {
+  if (!Array.isArray(value)) return null;
+  const token = (id: unknown) => typeof id === "string" && id.startsWith("pulsechain_") ? id.slice("pulsechain_".length) : null;
+  const pair = protocolPairFromMarkets(value.map(pool => ({
+    chainId: "pulsechain",
+    pairAddress: pool?.attributes?.address,
+    baseToken: { address: token(pool?.relationships?.base_token?.data?.id) },
+    quoteToken: { address: token(pool?.relationships?.quote_token?.data?.id) },
+    liquidity: { usd: Number(pool?.attributes?.reserve_in_usd) },
+  })));
+  return pair && { ...pair, source: "GeckoTerminal" };
+}
+
 export async function readPublicProtocolOverview(): Promise<ProtocolOverviewSnapshot> {
   const provider = await getPublicProvider();
   if (BigInt(await provider.send("eth_chainId", [])) !== 369n) throw new Error("Wrong chain");
@@ -207,12 +221,11 @@ export async function readPublicProtocolOverview(): Promise<ProtocolOverviewSnap
       return contract.getFunction(method.format("sighash"))(...args, { blockTag: block });
     },
     pair: async () => {
-      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 6_000);
-      try {
-        const response = await fetch(`https://api.dexscreener.com/tokens/v1/pulsechain/${CONTRACTS.degen}`, { signal: controller.signal });
-        if (!response.ok) throw new Error("Chart pair unavailable");
-        return protocolPairFromMarkets(await response.json());
-      } finally { clearTimeout(timer); }
+      const markets = await fetchQuotes(`https://api.dexscreener.com/tokens/v1/pulsechain/${CONTRACTS.degen}`);
+      const direct = protocolPairFromMarkets(markets);
+      if (direct) return direct;
+      const pools = await fetchQuotes(`https://api.geckoterminal.com/api/v2/networks/pulsechain/tokens/${CONTRACTS.degen}/pools`);
+      return protocolPairFromPools(pools?.data);
     },
   });
 }

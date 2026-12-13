@@ -2,8 +2,16 @@ import { BrowserProvider } from "ethers";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CHAIN_ID, CHAIN_HEX, PULSECHAIN } from "../config/contracts";
 import { readableError } from "../lib/chain";
+import { useWalletProviders } from "./useWalletProviders";
 
 export function useWallet() {
+  const discovered = useWalletProviders();
+  const [provider, setProvider] = useState(() => window.ethereum);
+  const activeProvider = useRef(provider);
+  const [choosing, setChoosing] = useState(false);
+  const providers = useMemo(() => provider && !discovered.some(item => item.provider === provider)
+    ? [...discovered, { provider, name: "Browser wallet", rdns: "" }] : discovered, [provider, discovered]);
+  const providerName = providers.find(item => item.provider === provider)?.name;
   const [address, setAddress] = useState<string | null>(null);
   const [chainId, setChainId] = useState<bigint | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -14,9 +22,9 @@ export function useWallet() {
   const transactionRequest = useRef(false);
 
   const refresh = useCallback(async () => {
-    if (!window.ethereum) return;
+    if (!provider || activeProvider.current !== provider) return;
     const sequence = ++refreshSequence.current;
-    const browserProvider = new BrowserProvider(window.ethereum);
+    const browserProvider = new BrowserProvider(provider);
     const [accounts, network] = await Promise.all([
       browserProvider.send("eth_accounts", []) as Promise<string[]>,
       browserProvider.getNetwork(),
@@ -24,12 +32,17 @@ export function useWallet() {
     if (sequence !== refreshSequence.current) return;
     setAddress(accounts[0] ?? null);
     setChainId(network.chainId);
-  }, []);
+    setError("");
+  }, [provider]);
 
   useEffect(() => {
-    const safelyRefresh = () => void refresh().catch(() => {
-      setError("Wallet unavailable. Check your wallet connection.");
-    });
+    const safelyRefresh = () => {
+      const pending = refresh();
+      const sequence = refreshSequence.current;
+      void pending.catch(() => {
+        if (sequence === refreshSequence.current) setError("Wallet unavailable. Check your wallet connection.");
+      });
+    };
     safelyRefresh();
     const changed = () => {
       ++refreshSequence.current;
@@ -38,54 +51,68 @@ export function useWallet() {
       setError("");
       safelyRefresh();
     };
-    window.ethereum?.on?.("accountsChanged", changed);
-    window.ethereum?.on?.("chainChanged", changed);
+    provider?.on?.("accountsChanged", changed);
+    provider?.on?.("chainChanged", changed);
     return () => {
       ++refreshSequence.current;
-      window.ethereum?.removeListener?.("accountsChanged", changed);
-      window.ethereum?.removeListener?.("chainChanged", changed);
+      provider?.removeListener?.("accountsChanged", changed);
+      provider?.removeListener?.("chainChanged", changed);
     };
-  }, [refresh]);
+  }, [refresh, provider]);
 
   const switchNetwork = useCallback(async () => {
-    if (!window.ethereum)
+    if (!provider || activeProvider.current !== provider)
       throw new Error("Install MetaMask, Rabby, or another EVM wallet.");
     try {
-      await window.ethereum.request({
+      await provider.request({
         method: "wallet_switchEthereumChain",
         params: [{ chainId: CHAIN_HEX }],
       });
     } catch (switchError) {
       const code = (switchError as { code?: number }).code;
       if (code !== 4902) throw switchError;
-      await window.ethereum.request({
+      await provider.request({
         method: "wallet_addEthereumChain",
         params: [PULSECHAIN],
       });
     }
     await refresh();
-  }, [refresh]);
+  }, [refresh, provider]);
 
-  const connect = useCallback(async () => {
-    if (connectingRef.current) return;
+  const selectProvider = useCallback(async (selected?: Eip1193Provider) => {
+    setChoosing(false);
+    if (connectingRef.current || transactionRequest.current) return;
     connectingRef.current = true;
     setError("");
     setConnecting(true);
     try {
-      if (!window.ethereum)
+      if (!selected)
         throw new Error("Install MetaMask, Rabby, or another EVM wallet.");
-      await window.ethereum.request({ method: "eth_requestAccounts" });
-      await refresh();
+      const accounts = await selected.request({ method: "eth_requestAccounts" });
+      if (!Array.isArray(accounts) || !accounts.length) throw new Error("No wallet account selected.");
+      if (selected === provider) await refresh();
+      else {
+        ++refreshSequence.current;
+        activeProvider.current = selected;
+        setAddress(null);
+        setChainId(null);
+        setProvider(selected);
+      }
     } catch (connectError) {
       setError(readableError(connectError));
     } finally {
       connectingRef.current = false;
       setConnecting(false);
     }
-  }, [refresh]);
+  }, [refresh, provider]);
+
+  const connect = useCallback(async () => {
+    if (providers.length > 1) setChoosing(true);
+    else await selectProvider(providers[0]?.provider ?? window.ethereum);
+  }, [providers, selectProvider]);
 
   const getSigner = useCallback(async () => {
-    const ethereum = window.ethereum;
+    const ethereum = provider;
     if (!ethereum || !address) throw new Error("Connect an EVM wallet first.");
     const expectedAddress = address.toLowerCase();
     const session = refreshSequence.current;
@@ -94,7 +121,7 @@ export function useWallet() {
         ethereum.request({ method: "eth_accounts" }) as Promise<string[]>,
         ethereum.request({ method: "eth_chainId" }),
       ]);
-      if (window.ethereum !== ethereum || session !== refreshSequence.current || accounts[0]?.toLowerCase() !== expectedAddress) {
+      if (activeProvider.current !== ethereum || session !== refreshSequence.current || accounts[0]?.toLowerCase() !== expectedAddress) {
         throw new Error("Wallet changed. Choose the action again.");
       }
       if (BigInt(chain as string) !== CHAIN_ID) throw new Error("Switch to PulseChain before continuing.");
@@ -115,21 +142,24 @@ export function useWallet() {
       } finally { transactionRequest.current = false; }
     };
     return signer;
-  }, [address]);
+  }, [address, provider]);
 
   return useMemo(
     () => ({
       address,
       chainId,
       isConnected: Boolean(address),
-      isWrongNetwork: chainId !== null && chainId !== CHAIN_ID,
+      isWrongNetwork: Boolean(address) && chainId !== null && chainId !== CHAIN_ID,
       connecting,
       error,
       connect,
+      providerName,
+      canChooseWallet: providers.length > 1,
+      picker: choosing ? { providers, selectProvider, close: () => setChoosing(false) } : null,
       switchNetwork,
       getSigner,
     }),
-    [address, chainId, connecting, error, connect, switchNetwork, getSigner],
+    [address, chainId, connecting, error, connect, switchNetwork, getSigner, providerName, choosing, providers, selectProvider],
   );
 }
 

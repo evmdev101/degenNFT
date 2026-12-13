@@ -276,6 +276,33 @@ a {
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
+.wallet-picker {
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  width: min(380px, 90vw);
+  padding: 24px;
+}
+.wallet-picker::backdrop { background: rgb(0 0 0 / 65%); }
+.wallet-picker h2 { font-size: 18px; margin: 0 0 16px; }
+.wallet-picker button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px;
+  width: 100%;
+  margin-top: 8px;
+  background: var(--bg);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.wallet-picker small { opacity: .75; }
+.wallet-picker button:hover { border-color: var(--accent); }
 .wallet-button.warning {
   color: #fff;
   background: #d64545;

@@ -1,3 +1,5 @@
+import { readTokenUsd } from "./dashboard/marketData";
+import { dashboardUsd } from "./dashboard/format";
 import { HelpTip } from "../components/HelpTip";
 import { filterMiners, graceEndingSoon, minerDurationLabel, minerStatus, type MinerFilters } from "./minerFilters";
 import { confirmTransaction } from "../lib/transactions";
@@ -84,22 +86,6 @@ const withTimeout = <T,>(promise: Promise<T>, ms: number) =>
       setTimeout(() => rej(new Error("timeout")), ms),
     ),
   ]);
-
-async function fetchDegenPrice(): Promise<number | null> {
-  try {
-    const res = await withTimeout(
-      fetch(
-        `https://api.dexscreener.com/tokens/v1/pulsechain/${CONTRACTS.degen}`,
-      ).then((r) => r.json()),
-      6000,
-    );
-    if (!Array.isArray(res) || !res.length) return null;
-    const p = parseFloat(res[0].priceUsd);
-    return isNaN(p) || p <= 0 ? null : p;
-  } catch {
-    return null;
-  }
-}
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type Miner = {
@@ -341,7 +327,7 @@ export function MyMinersPage({ wallet }: { wallet: WalletState }) {
       const degenTok = new Contract(CONTRACTS.degen, ERC20_ABI, provider);
       const [walletRaw, price] = await Promise.all([
         degenTok.balanceOf(address),
-        fetchDegenPrice(),
+        readTokenUsd(CONTRACTS.degen),
       ]);
       if (loadSeq.current !== seq) return;
       const nextSummary: MinerSummary = {
@@ -501,15 +487,8 @@ export function MyMinersPage({ wallet }: { wallet: WalletState }) {
   const liveAmount = (m: Miner) => m.amount;
 
   const summaryUsd = (n: number, price: number | null) => {
-    if (!price) return null;
-    const usd = n * price;
-    return usd < 0.01
-      ? "<$0.01"
-      : "$" +
-          usd.toLocaleString("en-US", {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-          });
+    if (n === 0) return "$0.00";
+    return price ? dashboardUsd(n * price).replace(/ USD$/, "") : null;
   };
 
   const summaryCol = (label: string, n: number | null, price: number | null) => (

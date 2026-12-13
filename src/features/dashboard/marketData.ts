@@ -39,6 +39,39 @@ export function pricesFromPairs(addresses: readonly string[], pairs: readonly Pa
   return Object.fromEntries(addresses.map(address => [address.toLowerCase(), values[address.toLowerCase()]]));
 }
 
+export async function fetchQuotes(url: string) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3_500);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    return response.ok ? await response.json() : null;
+  } catch { return null; }
+  finally { clearTimeout(timer); }
+}
+
+async function readBatch(batch: string[], key: string) {
+  // Keep both requests within the portfolio reader's eight-second deadline.
+  const pairs = await fetchQuotes(`https://api.dexscreener.com/tokens/v1/pulsechain/${key}`);
+  const values = pricesFromPairs(batch, Array.isArray(pairs) ? pairs.filter(Boolean) : []);
+  const missing = batch.filter(address => values[address] === null);
+  if (missing.length) {
+    const fallback = await fetchQuotes(`https://api.geckoterminal.com/api/v2/networks/pulsechain/tokens/multi/${missing.join(",")}`);
+    for (const token of Array.isArray(fallback?.data) ? fallback.data : []) {
+      const address = token?.attributes?.address;
+      if (typeof address !== "string") continue;
+      const id = address.toLowerCase();
+      const price = token.attributes.price_usd;
+      if (token.id !== `pulsechain_${id}` || !missing.includes(id) || typeof price !== "string") continue;
+      const usd = Number(price);
+      if (Number.isFinite(usd) && usd > 0) values[id] = usd;
+    }
+  }
+  for (const address of batch) {
+    if (values[address] !== null) cache.set(address, { value: values[address], at: Date.now() });
+  }
+  return values;
+}
+
 export async function readTokenPrices(addresses: readonly string[]): Promise<Record<string, number | null>> {
   const unique = [...new Set(addresses.map(address => address.toLowerCase()))];
   const missing = unique.filter(address => !cache.has(address) || Date.now() - cache.get(address)!.at > 60_000);
@@ -47,19 +80,7 @@ export async function readTokenPrices(addresses: readonly string[]): Promise<Rec
     const key = batch.join(",");
     let read = pending.get(key);
     if (!read) {
-      read = (async () => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8_000);
-        try {
-          const response = await fetch(`https://api.dexscreener.com/tokens/v1/pulsechain/${key}`, { signal: controller.signal });
-          if (!response.ok) throw new Error("Prices unavailable");
-          const pairs: unknown = await response.json();
-          if (!Array.isArray(pairs)) throw new Error("Invalid price response");
-          const values = pricesFromPairs(batch, pairs);
-          for (const address of batch) cache.set(address, { value: values[address], at: Date.now() });
-          return values;
-        } finally { clearTimeout(timer); }
-      })().finally(() => pending.delete(key));
+      read = readBatch(batch, key).finally(() => pending.delete(key));
       pending.set(key, read);
     }
     await read.catch(() => undefined);
@@ -69,6 +90,11 @@ export async function readTokenPrices(addresses: readonly string[]): Promise<Rec
     const value = cache.get(address);
     return [address, value && Date.now() - value.at <= 60_000 ? value.value : null];
   }));
+}
+
+export async function readTokenUsd(address: string): Promise<number | null> {
+  const key = address.toLowerCase();
+  return (await readTokenPrices([key]))[key] ?? null;
 }
 
 export function clearDashboardPriceCache() { cache.clear(); }

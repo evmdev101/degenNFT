@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MyMinersPage } from "../src/features/MyMinersPage";
+import { clearDashboardPriceCache } from "../src/features/dashboard/marketData";
+import { CONTRACTS } from "../src/config/contracts";
 import { PageActivity } from "../src/hooks/usePageActive";
 import type { WalletState } from "../src/hooks/useWallet";
 const mocks = vi.hoisted(() => ({ shares: 3n * 10n ** 18n, transfer: vi.fn(), started: 0n, failRead: false, count: vi.fn(), info: vi.fn() }));
@@ -30,10 +32,18 @@ beforeEach(() => {
   mocks.shares = 3n * 10n ** 18n; mocks.started = BigInt(Math.floor(Date.now() / 1000) - 10);
   mocks.transfer.mockReset().mockResolvedValue({ wait: async () => ({ status: 1 }) });
   Object.assign(mocks.transfer, { staticCall: vi.fn(async () => undefined) });
-  vi.stubGlobal("fetch", vi.fn(async () => ({ json: async () => [{ priceUsd: "1" }] })));
+  clearDashboardPriceCache();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () =>
+    url.includes("geckoterminal") ? { data: [{ id: `pulsechain_${CONTRACTS.degen}`, attributes: { address: CONTRACTS.degen, price_usd: "0.5" } }] } : [] })));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 describe("miner positions", () => {
+  it("uses the fallback quote for the wallet, miner and combined USD values", async () => {
+    render(<MyMinersPage wallet={wallet} />);
+    await waitFor(() => expect(screen.getByText("Miner value:").parentElement).toHaveTextContent("($3.00)"));
+    expect(screen.getByText("Wallet Balance:").parentElement).toHaveTextContent("($0.50)");
+    expect(screen.getByText("Wallet + miner value:").parentElement).toHaveTextContent("($3.50)");
+  });
   it("keeps unavailable miner positions and totals distinct from an actual zero", async () => {
     mocks.failRead = true;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

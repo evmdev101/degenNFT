@@ -2,6 +2,8 @@ import { fireEvent, render, screen, within, waitFor } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FarmsPage } from "../src/features/FarmsPage";
+import { clearDashboardPriceCache } from "../src/features/dashboard/marketData";
+import { CONTRACTS } from "../src/config/contracts";
 import type { WalletState } from "../src/hooks/useWallet";
 
 const mocks = vi.hoisted(() => ({
@@ -42,6 +44,9 @@ vi.mock("ethers", async (importOriginal) => ({
     viewStakeEarnings = async () => this.address.toLowerCase() === mocks.vault ? mocks.rewardRaw / BigInt(mocks.stakes.length || 1) : (mocks.extraRewards.get(this.address.toLowerCase()) ?? 0n) / BigInt(mocks.extraStakes.get(this.address.toLowerCase())?.length || 1);
     balanceOf = async () => this.address.toLowerCase() === mocks.lp ? mocks.walletRaw : this.address.toLowerCase() === mocks.helper.toLowerCase() ? mocks.helperRaw : 0n;
     totalSupply = async () => 10n ** 20n;
+    token0 = async () => CONTRACTS.oink;
+    token1 = async () => CONTRACTS.degen;
+    getReserves = async () => [50n * 10n ** 18n, 25000n * 10n ** 18n];
     allowance = async () => 10n ** 30n;
     decimals = async () => mocks.decimals;
     stakeToken = async () => mocks.lp;
@@ -75,6 +80,7 @@ async function readyClaimAll() {
 }
 
 beforeEach(() => {
+  clearDashboardPriceCache();
   mocks.extraStakes.clear(); mocks.extraRewards.clear(); mocks.helperRaw = 0n; mocks.failVault = ""; mocks.quotedOverride = null;
   mocks.claimRewards.mockReset().mockResolvedValue({ wait: async () => ({ status: 1 }) });
   Object.assign(mocks.claimRewards, { staticCall: vi.fn(async () => undefined) });
@@ -93,12 +99,36 @@ beforeEach(() => {
     ok: true,
     json: async () => url.includes("vaultData.json")
       ? [{ vaultContract: mocks.vault, tokenContract: mocks.lp, decimals: mocks.decimals, isLP: false }]
-      : url.includes("vaultDataOutput") ? { vaultDetails: [] } : [{ priceUsd: "1" }],
+      : url.includes("vaultDataOutput") ? { vaultDetails: [
+          { symbol: "HEX-HTT3000", apr: null, valueOfTVAL: 400, valueOfAnnualInterest: 50 },
+          { symbol: "HEX-HTT5000", apr: 0, valueOfTVAL: 100, valueOfAnnualInterest: 60 },
+          { symbol: "HEX-HTT7000", apr: null, valueOfTVAL: 100, valueOfAnnualInterest: null },
+        ] }
+      : url.includes("geckoterminal") ? { data: [{ id: `pulsechain_${CONTRACTS.degen}`, attributes: { address: CONTRACTS.degen, price_usd: "0.002" } }] }
+      : url.includes(CONTRACTS.oink) ? [{ chainId: "pulsechain", baseToken: { address: CONTRACTS.oink }, priceUsd: "1" }] : [],
   })));
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("farm position management", () => {
+  it("ranks calculated APRs and distinguishes missing rates from explicit zero", async () => {
+    const { container } = setup();
+    await screen.findByText("1 farm · 2 stakes");
+    const apr = (index: number) => container.querySelector(`#farm-card-degen-${index} .bfc-apr`);
+    expect(apr(0)).toHaveTextContent("12.50%");
+    expect(apr(1)).toHaveTextContent("0%");
+    expect(apr(2)).toHaveTextContent("—");
+    expect(screen.getByText("Highest APR").parentElement).toHaveTextContent("12.50%");
+  });
+  it("values staked assets and shows sub-cent DEGEN rewards using the fallback", async () => {
+    mocks.rewardRaw = 10n ** 18n;
+    const { container } = setup();
+    await screen.findByText("1 farm · 2 stakes");
+    const card = container.querySelector("#farm-card-degen-15") as HTMLElement;
+    await waitFor(() => expect(card).toHaveTextContent("<$0.01 USD"));
+    expect(card).toHaveTextContent("$3.00 USD");
+    expect(card).toHaveTextContent("$10.00 USD");
+  });
   it("counts zero-reward stakes, withdraws only the chosen stake, and reloads IDs", async () => {
     const { container } = setup();
     await screen.findByText("1 farm · 2 stakes");

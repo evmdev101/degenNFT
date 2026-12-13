@@ -16,6 +16,7 @@ describe("Treasury farming positions", () => {
   it("shows unknown totals while loading without claiming there are no deposits", () => {
     mocks.read.mockImplementation(() => new Promise(() => {}));
     render(<TreasuryPositions />);
+    expect(screen.getByRole("status")).toHaveTextContent("Checking 25 tracked farms");
     expect(totals("Farming value")).toHaveTextContent("—");
     expect(totals("Wallet + farm positions")).toHaveTextContent("—");
     expect(screen.queryByText("No deposits in the tracked DEGEN farms.")).not.toBeInTheDocument();

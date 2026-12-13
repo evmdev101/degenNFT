@@ -26,6 +26,35 @@ function walletHost() {
 }
 afterEach(() => { vi.unstubAllGlobals(); mocks.send.mockClear(); });
 describe("wallet request boundary", () => {
+  it("keeps the connected provider pinned until an explicit choice and invalidates old signers", async () => {
+    const first = walletHost();
+    const { result } = renderHook(useWallet);
+    await waitFor(() => expect(result.current.address).toBe(accountA));
+    const signer = await result.current.getSigner();
+    const oldGetSigner = result.current.getSigner;
+    const second = walletHost();
+    second.account(accountB);
+    const announce = () => window.dispatchEvent(new CustomEvent("eip6963:announceProvider", {
+      detail: { provider: second.host, info: { name: "Second", rdns: "example.second" } },
+    }));
+    act(() => { announce(); announce(); });
+    await act(() => result.current.connect());
+    expect(result.current.picker?.providers).toHaveLength(2);
+    expect(result.current.address).toBe(accountA);
+    expect(second.host.request).not.toHaveBeenCalled();
+    act(() => result.current.picker!.close());
+    expect(second.host.request).not.toHaveBeenCalled();
+    await act(() => result.current.connect());
+    second.host.request.mockResolvedValueOnce([accountB]);
+    await act(() => result.current.picker!.selectProvider(second.host));
+    await waitFor(() => expect(result.current.address).toBe(accountB));
+    expect(result.current.providerName).toBe("Second");
+    act(() => first.chain("0x1"));
+    expect(result.current.chainId).toBe(369n);
+    await expect(oldGetSigner()).rejects.toThrow("Wallet changed");
+    await expect(signer.sendTransaction({ to: accountB })).rejects.toThrow("Wallet changed");
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
   it("rejects a previously obtained signer after account changes during preflight", async () => {
     const host = walletHost();
     const { result } = renderHook(useWallet);

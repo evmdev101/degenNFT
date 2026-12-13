@@ -26,6 +26,34 @@ describe("dashboard market quotes", () => {
     await readTokenPrices(["0xAA"]);
     expect(fetch).toHaveBeenCalledOnce();
   });
+  it("requests only missing quotes and preserves primary prices", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [{ chainId: "pulsechain", baseToken: { address: "0xaa" }, priceUsd: "2" }] })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [
+        { id: "pulsechain_0xbb", attributes: { address: "0xBB", price_usd: "0.0000000020466" } },
+        { id: "pulsechain_0xaa", attributes: { address: "0xaa", price_usd: "99" } },
+      ] }) });
+    vi.stubGlobal("fetch", fetch);
+    expect(await readTokenPrices(["0xaa", "0xbb"])).toEqual({ "0xaa": 2, "0xbb": 2.0466e-9 });
+    expect(fetch.mock.calls[1][0]).toMatch(/pulsechain\/tokens\/multi\/0xbb$/);
+    expect(await readTokenPrices(["0xbb"])).toEqual({ "0xbb": 2.0466e-9 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it("rejects wrong-chain and invalid quotes and retries after an outage", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [
+        { id: "ethereum_0xaa", attributes: { address: "0xaa", price_usd: "10" } },
+        { id: "pulsechain_0xaa", attributes: { address: "0xaa", price_usd: "0" } },
+      ] }) })
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [
+        { id: "pulsechain_0xaa", attributes: { address: "0xaa", price_usd: "3" } },
+      ] }) });
+    vi.stubGlobal("fetch", fetch);
+    expect(await readTokenPrices(["0xaa"])).toEqual({ "0xaa": null });
+    expect(await readTokenPrices(["0xaa"])).toEqual({ "0xaa": 3 });
+  });
   it("represents a failed price request as unavailable", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Offline"); }));
     expect(await readTokenPrices(["0xaa"])).toEqual({ "0xaa": null });

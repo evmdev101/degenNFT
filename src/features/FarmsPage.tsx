@@ -1,3 +1,5 @@
+import { readTokenUsd } from "./dashboard/marketData";
+import { dashboardUsd } from "./dashboard/format";
 import { FARM_REGISTRY } from "./dashboard/config";
 import { TOKEN_LOGOS } from "../config/tokenLogos";
 import { readFarmClaimSnapshot, type FarmClaimSnapshot } from "./farmClaimData";
@@ -23,6 +25,59 @@ import type { FarmStake } from "./farmStakeData";
 import { CONTRACTS, ERC20_ABI } from "../config/contracts";
 import type { WalletState } from "../hooks/useWallet";
 import { getPublicProvider, pulsechainRpcCall } from "../lib/chain";
+
+function ClaimPanel({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const reset = () => {
+      drag.current = null;
+      setOffset({ x: 0, y: 0 });
+    };
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, []);
+
+  return (
+    <div id="harvestDestModal" className="farm-action-panel" ref={panel}
+      style={{ marginLeft: offset.x, marginTop: offset.y }}>
+      <div className="modal-box" role="dialog" aria-label="Harvest Rewards">
+        <div className="modal-title" title="Drag to move · Double-click to center"
+          onPointerDown={event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { id: event.pointerId, x: event.clientX - offset.x, y: event.clientY - offset.y };
+          }}
+          onPointerMove={event => {
+            const start = drag.current;
+            if (!start || start.id !== event.pointerId || !panel.current) return;
+            const { width, height } = panel.current.getBoundingClientRect();
+            const clamp = (delta: number, space: number) => {
+              const limit = Math.max(0, space / 2 - 8);
+              return Math.max(-limit, Math.min(limit, delta));
+            };
+            setOffset({
+              x: clamp(event.clientX - start.x, document.documentElement.clientWidth - width),
+              y: clamp(event.clientY - start.y, document.documentElement.clientHeight - height),
+            });
+          }}
+          onLostPointerCapture={() => { drag.current = null; }}
+          onDoubleClick={() => setOffset({ x: 0, y: 0 })}>
+          <span>{title}</span>
+          <button type="button" className="claim-close" aria-label="Close claim dialog" title="Close"
+            onPointerDown={event => event.stopPropagation()} onClick={onClose}>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+              <path d="M5 5l14 14M19 5L5 19" />
+            </svg>
+          </button>
+        </div>
+        <div className="claim-scroll">{children}</div>
+      </div>
+    </div>
+  );
+}
 
 // ── Constants from the original script ──────────────────────────────────────
 const MASTERCHEF2 = "0xC84FbE083713544BB4Ea85E2fe95148D076b2942";
@@ -144,11 +199,12 @@ const withT = <T,>(p: Promise<T>, ms: number) =>
 type OfficialStats = {
   symbol?: string;
   poolId?: number;
-  apr: number;
+  apr: number | null;
   valueOfTVAL: number;
   valueOfAnnualInterest?: number;
   rewardAllocation?: string | number;
 };
+type StatsResponse = Omit<OfficialStats, "apr"> & { apr?: number | string | null };
 type VaultMeta = {
   vaultContract?: string;
   tokenContract?: string;
@@ -179,7 +235,6 @@ let allocationReadAt = 0;
 let _degenOfficialStatsMap: Map<string, OfficialStats> | null = null;
 let _degenPairPriceGraph: Map<string, { token: string; rate: number }[]> | null =
   null;
-const _farmTokenPriceCache = new Map<string, number | null>();
 const _farmPairLiquidityCache = new Map<string, number | null>();
 const _farmTokenDecimalsCache = new Map<string, number>();
 const _farmPairInfoCache = new Map<string, PairInfo>();
@@ -232,53 +287,6 @@ async function buildAllocMap(): Promise<AllocMap> {
     console.error("[APR] buildAllocMap FAILED", (e as Error).message);
     return null;
   }
-}
-
-async function fetchTokenUsd(addr: string | null): Promise<number | null> {
-  if (!addr) return null;
-  const key = addr.toLowerCase();
-  if (_farmTokenPriceCache.has(key)) return _farmTokenPriceCache.get(key)!;
-  let price: number | null = null;
-  try {
-    const data = await withT(
-      fetch(`https://api.dexscreener.com/tokens/v1/pulsechain/${addr}`).then(
-        (r) => r.json(),
-      ),
-      6000,
-    );
-    if (Array.isArray(data) && data.length) {
-      const best = data
-        .filter((p) => p && p.priceUsd)
-        .sort(
-          (a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0),
-        )[0];
-      price = best ? Number(best.priceUsd) : null;
-    }
-  } catch (e) {
-    console.warn("fetchTokenUsd/v1", addr, (e as Error).message);
-  }
-  if (!(price !== null && price > 0)) {
-    try {
-      const data = (await withT(
-        fetch(`https://api.dexscreener.com/latest/dex/search?q=${addr}`).then(
-          (r) => r.json(),
-        ),
-        6000,
-      )) as { pairs?: Array<{ priceUsd?: string; chainId?: string; liquidity?: { usd?: number } }> };
-      const pairs = data?.pairs || [];
-      const best = pairs
-        .filter((p) => p && p.priceUsd && p.chainId === "pulsechain")
-        .sort(
-          (a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0),
-        )[0];
-      price = best ? Number(best.priceUsd) : null;
-    } catch (e) {
-      console.warn("fetchTokenUsd/search", addr, (e as Error).message);
-    }
-  }
-  price = price !== null && price > 0 ? price : null;
-  _farmTokenPriceCache.set(key, price);
-  return price;
 }
 
 async function fetchPairLiquidityUsd(pairAddr: string): Promise<number | null> {
@@ -510,7 +518,7 @@ async function estimateTokenVaultTvlUsd(vaultAddr: string, tokenAddr: string, de
     const token = new Contract(tokenAddr, ERC20_ABI, provider);
     const [balRaw, priceUsd] = await Promise.all([
       token.balanceOf(vaultAddr).catch(() => 0n),
-      fetchTokenUsd(tokenAddr),
+      readTokenUsd(tokenAddr),
     ]);
     const bal = Number(formatUnits(balRaw || 0n, dec));
     return bal > 0 && priceUsd !== null && priceUsd > 0 ? bal * priceUsd : null;
@@ -520,13 +528,15 @@ async function estimateTokenVaultTvlUsd(vaultAddr: string, tokenAddr: string, de
   }
 }
 
-function buildDegenOfficialStatsMap(details: OfficialStats[] | null) {
+function buildDegenOfficialStatsMap(details: StatsResponse[] | null) {
   const map = new Map<string, OfficialStats>();
   (details || []).forEach((item) => {
     if (!item) return;
+    // Number(null) and Number("") would suppress the calculated APR.
+    const apr = item.apr == null || String(item.apr).trim() === "" ? null : Number(item.apr);
     const entry = {
       ...item,
-      apr: Number(item.apr),
+      apr: apr !== null && Number.isFinite(apr) && apr >= 0 ? apr : null,
       valueOfTVAL: Number(item.valueOfTVAL),
     };
     if (Number.isFinite(entry.poolId)) map.set(`pool:${Number(entry.poolId)}`, entry);
@@ -537,14 +547,14 @@ function buildDegenOfficialStatsMap(details: OfficialStats[] | null) {
 
 async function fetchDegenOfficialStatsMap() {
   if (_degenOfficialStatsMap && Date.now() - officialStatsReadAt < 60_000) return _degenOfficialStatsMap;
-  let details: OfficialStats[] | null = null;
+  let details: StatsResponse[] | null = null;
   try {
     const data = (await withT(
       fetch(DEGEN_OFFICIAL_STATS_URL, { cache: "no-cache" }).then((r) =>
         r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
       ),
       6000,
-    )) as { vaultDetails?: OfficialStats[] };
+    )) as { vaultDetails?: StatsResponse[] };
     if (Array.isArray(data?.vaultDetails)) details = data.vaultDetails;
   } catch (e) {
     console.warn("fetchDegenOfficialStatsMap", (e as Error).message);
@@ -588,8 +598,12 @@ async function fetchDegenVaultMetaMap() {
     const map = new Map<string, VaultMeta>();
     if (Array.isArray(res)) {
       res.forEach((item) => {
-        if (item && item.vaultContract)
-          map.set(item.vaultContract.toLowerCase(), item);
+        if (!item?.vaultContract) return;
+        const key = item.vaultContract.toLowerCase();
+        // The feed marks vPLS-PLS and PRINT-sPRINT as single assets.
+        // Use the same pair composition as Portfolio for tracked vaults.
+        const farm = FARM_REGISTRY.find(row => row.address.toLowerCase() === key);
+        map.set(key, farm ? { ...item, isLP: farm.tokens.length === 2 } : item);
       });
     }
     _degenVaultMetaMap = map;
@@ -610,17 +624,6 @@ function annualRewardToken(allocMap: AllocMap, vaultAddr: string, poolId: number
   if (!entry || !(allocMap.totalAlloc > 0)) return null;
   const poolShare = entry.allocPoint / allocMap.totalAlloc;
   return allocMap.rewardPerBlock * APR_BLOCKS_PER_DAY * DAYS_PER_YEAR * poolShare;
-}
-
-function annualRewardUsd(
-  allocMap: AllocMap,
-  vaultAddr: string,
-  rewardPriceUsd: number | null,
-  poolId: number | null = null,
-) {
-  if (!allocMap || !(rewardPriceUsd !== null && rewardPriceUsd > 0)) return null;
-  const tokens = annualRewardToken(allocMap, vaultAddr, poolId);
-  return tokens !== null && tokens > 0 ? tokens * rewardPriceUsd : null;
 }
 
 // ── Farm data type ────────────────────────────────────────────────────────────
@@ -731,7 +734,7 @@ function farmHighlightDisplay(value: number | null, metric: string) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return "—";
   if (metric === "apr") return farmAprText(n);
-  if (metric === "tvl" || metric === "rewards") return "$" + fmtFullReward(n) + " USD";
+  if (metric === "tvl" || metric === "rewards") return dashboardUsd(n);
   return fmtFullReward(n);
 }
 
@@ -806,7 +809,7 @@ function RewardsProjectionPop({ d }: { d: FarmData }) {
   }
   const f = (mult: number) => {
     const t = daily * mult;
-    const usd = price > 0 ? ` ($${fmtFullReward(t * price)} USD)` : "";
+    const usd = price > 0 ? ` (${dashboardUsd(t * price)})` : "";
     return `${fmtFullReward(t)} DEGEN${usd}`;
   };
   return (
@@ -1064,14 +1067,14 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
     ]) ?? DEGEN_FARMS.map(emptyFarm));
 
     if (Date.now() - priceCacheReadAt > 60_000) {
-      _farmTokenPriceCache.clear(); _farmPairLiquidityCache.clear(); _farmPairInfoCache.clear(); _lpBreakdownCache.clear();
+      _farmPairLiquidityCache.clear(); _farmPairInfoCache.clear(); _lpBreakdownCache.clear();
       priceCacheReadAt = Date.now();
     }
     const [provider, metaMap, allocMap, degenPriceUsd, officialStatsMap] = await Promise.all([
       getPublicProvider(),
       fetchDegenVaultMetaMap(),
       _degenAllocMap && Date.now() - allocationReadAt < 60_000 ? Promise.resolve(_degenAllocMap) : buildAllocMap(),
-      fetchTokenUsd(CONTRACTS.degen),
+      readTokenUsd(CONTRACTS.degen),
       fetchDegenOfficialStatsMap(),
     ]);
     if (allocMap) { _degenAllocMap = allocMap; allocationReadAt = Date.now(); }
@@ -1115,7 +1118,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
 
       const officialStats = officialDegenFarmStats(officialStatsMap, farm, meta);
       if (officialStats) {
-        if (Number.isFinite(officialStats.apr)) apr = officialStats.apr;
+        apr = officialStats.apr;
         if (officialStats.valueOfTVAL > 0) tvlUsd = officialStats.valueOfTVAL;
         if ((officialStats.valueOfAnnualInterest || 0) > 0)
           annualRewardsUsd = officialStats.valueOfAnnualInterest!;
@@ -1214,8 +1217,8 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
             }
             if (!((lpPriceUsd || 0) > 0) && info && info.totalSupply > 0) {
               const [p0, p1] = await Promise.all([
-                fetchTokenUsd(info.token0),
-                fetchTokenUsd(info.token1),
+                readTokenUsd(info.token0),
+                readTokenUsd(info.token1),
               ]);
               let liq = 0;
               if ((p0 || 0) > 0 && (p1 || 0) > 0)
@@ -1225,11 +1228,10 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
               if (liq > 0) lpPriceUsd = liq / info.totalSupply;
             }
           } else {
-            lpPriceUsd = await fetchTokenUsd(lpAddr);
+            lpPriceUsd = await readTokenUsd(lpAddr);
           }
         }
 
-        const annualUsd = annualRewardUsd(_degenAllocMap, farm.addr, degenPriceUsd, meta?.poolId ?? null);
         if (!((tvlUsd || 0) > 0) && (vaultTotalLp || 0) > 0 && (lpPriceUsd || 0) > 0)
           tvlUsd = vaultTotalLp! * lpPriceUsd!;
         if (!((tvlUsd || 0) > 0) && meta?.tokenContract) {
@@ -1238,9 +1240,11 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
               ? await estimateLpVaultTvlUsd(farm.addr, meta.tokenContract, meta.decimals || farm.dec)
               : await estimateTokenVaultTvlUsd(farm.addr, meta.tokenContract, meta.decimals || farm.dec);
         }
-        if (!(apr !== null && apr >= 0))
-          apr = (annualUsd || 0) > 0 && (tvlUsd || 0) > 0 ? (annualUsd! / tvlUsd!) * 100 : null;
-        if (!(apr !== null && apr >= 0) && meta?.tokenContract) {
+        if (apr === null && tvlUsd !== null && tvlUsd > 0) {
+          if (annualRewardsUsd !== null) apr = (annualRewardsUsd / tvlUsd) * 100;
+          else if (annualRewardTokens === 0) apr = 0;
+        }
+        if (apr === null && meta?.tokenContract) {
           if (meta.isLP !== false) {
             if (!degenPriceGraph) degenPriceGraph = await buildVaultPairPriceGraph(metaMap);
             tvlRewardToken = await estimateLpVaultTvlInRewardToken(
@@ -1267,7 +1271,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
 
       if ((lpPriceUsd || 0) > 0) {
         if (walletBal !== null) walletUsd = walletBal * lpPriceUsd!;
-        if (totalStaked > 1e-10) stakedUsd = totalStaked * lpPriceUsd!;
+        if (totalStaked > 0) stakedUsd = totalStaked * lpPriceUsd!;
       }
       if (totalStaked > 1e-10 && (vaultTotalLp || 0) > 0)
         stakedPct = (totalStaked / vaultTotalLp!) * 100;
@@ -1447,7 +1451,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
         patch.pendingKnown = totalEarned !== null;
         patch.claimableStakeIds = claimIds;
         patch.stakedUsd =
-          (d.lpPriceUsd || 0) > 0 && totalStaked > 1e-10 ? totalStaked * d.lpPriceUsd! : null;
+          (d.lpPriceUsd || 0) > 0 && totalStaked > 0 ? totalStaked * d.lpPriceUsd! : null;
         patch.stakedPct =
           (patch.stakedUsd || 0) > 0 && (d.tvlUsd || 0) > 0
             ? (patch.stakedUsd! / d.tvlUsd!) * 100
@@ -1695,8 +1699,8 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
     }
     const share = (d.totalStaked || 0) / info.totalSupply;
     const [p0, p1] = await Promise.all([
-      fetchTokenUsd(info.token0),
-      fetchTokenUsd(info.token1),
+      readTokenUsd(info.token0),
+      readTokenUsd(info.token1),
     ]);
     setBreakdowns((prev) => ({
       ...prev,
@@ -1763,13 +1767,12 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
     : "Loading stake counts…";
   const rewardPriceUsd =
     loadedFarms.find((d) => (d.rewardPriceUsd || 0) > 0)?.rewardPriceUsd || null;
-  const totalClaimableUsd = allClaimRaw !== null && rewardPriceUsd ? liveBannerTotal * rewardPriceUsd : null;
-  const formatFarmSummaryUsd = (value: number | null) => value === null ? "—" : `$${fmtFullReward(value)} USD`;
+  const totalClaimableUsd = allClaimRaw === 0n ? 0 : allClaimRaw !== null && rewardPriceUsd ? liveBannerTotal * rewardPriceUsd : null;
   const claimableRewardValue = allClaimRaw === null ? "—" : `${formatClaimableAmount(allClaimRaw)} DEGEN`;
 
   const claimableRewardUsd =
-    liveBannerTotal > 1e-8 && totalClaimableUsd !== null
-      ? formatFarmSummaryUsd(totalClaimableUsd)
+    totalClaimableUsd !== null
+      ? dashboardUsd(totalClaimableUsd)
       : null;
 
   const visible = stakedOnly ? loadedFarms.filter(isActiveDegenFarm) : loadedFarms;
@@ -1865,7 +1868,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
     const stakedLabel = !farmStakeAmountsKnown(d) ? "—" : stakedStr;
     const tvlStr =
       (d.tvlUsd || 0) > 0
-        ? "$" + fmtFullReward(d.tvlUsd!) + " USD"
+        ? dashboardUsd(d.tvlUsd)
         : (d.tvlRewardToken || 0) > 0
           ? fmtFullReward(d.tvlRewardToken!) + " DEGEN"
           : "—";
@@ -1888,7 +1891,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
         : "—";
     const fmtUsd = (v: number | null) =>
       v !== null && (v > 0 || v === 0) && Number.isFinite(v)
-        ? "$" + fmtFullReward(v) + " USD"
+        ? dashboardUsd(v)
         : null;
     const walletStr =
       d.walletBal !== null && d.walletBal !== undefined ? fmtLpAmount(d.walletBal) : "—";
@@ -2051,7 +2054,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
                   <span className="bfc-stat-val">{fmtFullReward(cell.amt)}</span>
                   {(cell.price || 0) > 0 && (
                     <span className="bfc-stat-sub">
-                      ${fmtFullReward(cell.amt * cell.price!)} USD
+                      {dashboardUsd(cell.amt * cell.price!)}
                     </span>
                   )}
                 </div>
@@ -2206,10 +2209,12 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
     );
   };
 
+  const cancelClaim = () => {
+    harvestModal?.reject(new Error("Cancelled"));
+    setHarvestModal(null);
+  };
   const hdModal = harvestModal && (
-    <div id="harvestDestModal" className="farm-action-panel">
-      <div className="modal-box" role="dialog" aria-label="Harvest Rewards" style={{ maxWidth: 440 }}>
-        <div className="modal-title">{harvestModal.farmName ? "Claim Farm Rewards" : "Claim All Rewards"}</div>
+    <ClaimPanel onClose={cancelClaim} title={harvestModal.farmName ? "Claim Farm Rewards" : "Claim All Rewards"}>
         <div className="hd-available">
           Available for this claim: {formatClaimableAmount(harvestModal.amountRaw)} DEGEN
         </div>
@@ -2285,10 +2290,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
         <div className="modal-btn-row" style={{ marginTop: 16 }}>
           <button
             className="modal-btn-cancel"
-            onClick={() => {
-              harvestModal.reject(new Error("Cancelled"));
-              setHarvestModal(null);
-            }}
+            onClick={cancelClaim}
           >
             Cancel
           </button>
@@ -2308,8 +2310,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
             Confirm Claim
           </button>
         </div>
-      </div>
-    </div>
+    </ClaimPanel>
   );
 
   return (
@@ -2391,7 +2392,7 @@ export function FarmsPage({ wallet }: { wallet: WalletState }) {
                 <div className="farm-claimable-main">
                   <span>Total Staked:</span>
                   <span className="farm-summary-value">
-                    {summaryReady && loadedFarms.every(d => farmStakeAmountsKnown(d) && (d.totalStakedRaw === 0n || d.stakedUsd !== null)) ? formatFarmSummaryUsd(totalUserStakedUsd) : "—"}
+                    {summaryReady && loadedFarms.every(d => farmStakeAmountsKnown(d) && (d.totalStakedRaw === 0n || d.stakedUsd !== null)) ? dashboardUsd(totalUserStakedUsd) : "—"}
                   </span>
                 </div>
                 <div className="farm-claimable-main">

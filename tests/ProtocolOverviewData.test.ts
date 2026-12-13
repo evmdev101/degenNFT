@@ -3,7 +3,7 @@ import { CONTRACTS } from "../src/config/contracts";
 import { MINER_POOLS } from "../src/features/dashboard/config";
 import { GOVERNANCE_ADDRESSES as A } from "../src/features/governance/governanceSpec";
 import {
-  minerEmissionEstimate, protocolPairFromMarkets, protocolPercent, PROTOCOL_READS as R,
+  minerEmissionEstimate, protocolPairFromPools, protocolPairFromMarkets, protocolPercent, PROTOCOL_READS as R,
   readProtocolOverview, type ProtocolReader,
 } from "../src/features/dashboard/protocolData";
 
@@ -173,4 +173,16 @@ describe("protocol display calculations", () => {
     expect(protocolPairFromMarkets({ pairs: [] })).toBeNull();
     expect(protocolPairFromMarkets([{ ...market("invalid", 100) }])).toBeNull();
   });
+});
+
+it("matches only PulseChain DEGEN/WPLS pools for the fallback chart", () => {
+  const pool = (quote: string) => ({
+    attributes: { address: pairAddress, reserve_in_usd: "22" },
+    relationships: {
+      base_token: { data: { id: `pulsechain_${CONTRACTS.degen}` } },
+      quote_token: { data: { id: quote } },
+    },
+  });
+  expect(protocolPairFromPools([pool(`pulsechain_${CONTRACTS.oink}`), pool(`ethereum_${wpls}`)])).toBeNull();
+  expect(protocolPairFromPools([pool(`pulsechain_${wpls}`)])).toMatchObject({ address: pairAddress, source: "GeckoTerminal" });
 });

@@ -87,17 +87,38 @@ export function Header({ wallet, theme, setTheme }: {
         </nav>
         <div className="header-actions">
           <ThemePanel theme={theme} setTheme={setTheme} />
+          {wallet.isWrongNetwork && wallet.canChooseWallet && (
+            <button className="wallet-button" onClick={() => void wallet.connect()}>Choose wallet</button>
+          )}
           {wallet.isWrongNetwork ? (
             <button className="wallet-button warning" onClick={() => void wallet.switchNetwork()}>
               Switch Network
             </button>
           ) : (
-            <button className="wallet-button" onClick={() => void wallet.connect()} disabled={wallet.connecting}>
+            <button className="wallet-button" title={wallet.canChooseWallet ? "Choose a wallet" : wallet.providerName} aria-haspopup={wallet.canChooseWallet ? "dialog" : undefined} onClick={() => void wallet.connect()} disabled={wallet.connecting}>
               {wallet.address ? shortAddress(wallet.address) : wallet.connecting ? "Connecting..." : "Connect Wallet"}
             </button>
           )}
         </div>
       </div>
+      {wallet.picker && <WalletPicker picker={wallet.picker} />}
     </header>
   );
+}
+
+function WalletPicker({ picker }: { picker: NonNullable<WalletState["picker"]> }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className="wallet-picker" ref={ref} onCancel={picker.close} aria-labelledby="wallet-picker-title">
+    <h2 id="wallet-picker-title">Choose a wallet</h2>
+    {picker.providers.map(({ provider, name, rdns }, index) =>
+      <button type="button" key={index} onClick={() => void picker.selectProvider(provider)}>
+        <strong>{name}</strong><small>{rdns || "Default browser provider"}</small>
+      </button>)}
+    <button type="button" onClick={picker.close}>Cancel</button>
+  </dialog>;
 }

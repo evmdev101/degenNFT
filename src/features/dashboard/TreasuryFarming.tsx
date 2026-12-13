@@ -18,6 +18,7 @@ export function TreasuryPositions() {
         <a href={`https://scan.pulsechain.com/address/${row.address}`} target="_blank" rel="noreferrer">{row.name} ↗</a>
         <span className="dash-asset-value"><strong>{amount(row.depositedRaw, row.decimals)}</strong><small>{usd(row.usd)}</small></span>
       </div>)}
+      {!data && !error && ready && <p className="dash-data-note" role="status">Checking {FARM_REGISTRY.length} tracked farms…</p>}
       {data && deposits.length === 0 && <p className="dash-data-note">No deposits in the tracked DEGEN farms.</p>}
       {error && !data && <p className="dash-data-error" role="status">Treasury farm positions are unavailable.</p>}
       <div className="dash-asset-row dash-holdings-total"><span>Farming value</span><strong>{usd(data?.farmingUsd)}</strong></div>
